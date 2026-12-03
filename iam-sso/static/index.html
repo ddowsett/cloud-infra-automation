@@ -38,10 +38,8 @@ the AWS Config aggregator. Every change is previewed first; nothing is written u
 
 <div id="p1" class="panel on">
   <h2>New permission set</h2>
-  <label>Name <span class="hint">(max 32 chars)</span></label><input id="ps_name" maxlength="32"/>
+  <label>Name <span class="hint">(prefix the name with <b>PS</b>, e.g. PS-AppReadOnly; max 32 chars)</span></label><input id="ps_name" maxlength="32" placeholder="PS-"/>
   <label>Description</label><input id="ps_desc"/>
-  <label>Session duration</label>
-  <select id="ps_dur"><option>PT1H</option><option>PT2H</option><option>PT4H</option><option selected>PT8H</option><option>PT12H</option></select>
   <label>Managed policy ARNs <span class="hint">(one per line, max 10)</span></label>
   <textarea id="ps_managed" style="min-height:5rem" placeholder="arn:aws:iam::aws:policy/ReadOnlyAccess"></textarea>
   <label>Inline policy JSON <span class="hint">(optional)</span></label><textarea id="ps_inline"></textarea>
@@ -111,7 +109,7 @@ async function psCreate(dry) {
   try {
     const r = await post('api/permission-set/create', {
       dry_run: dry, name: $('ps_name').value.trim(), description: $('ps_desc').value.trim(),
-      session_duration: $('ps_dur').value, managed_policies: lines,
+      managed_policies: lines,
       inline_policy: $('ps_inline').value.trim() || null,
       assignment: {group_name: $('ps_group').value.trim(), account_ids: accts}});
     $('out').innerHTML = `<p class="ok">${dry ? 'Valid. Nothing created (preview).' : 'Created.'}</p><pre>${esc(JSON.stringify(r, null, 2))}</pre>`;

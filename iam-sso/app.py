@@ -48,7 +48,6 @@ PS_NAME_RE = re.compile(r"^[\w+=,.@-]{1,32}$")
 SEARCH_RE = re.compile(r"^[\w+=,.@/:-]{0,128}$")
 POLICY_ARN_RE = re.compile(r"^arn:aws:iam::(\d{12}):policy/[\w+=,.@/-]{1,512}$")
 AWS_MANAGED_ARN_RE = re.compile(r"^arn:aws:iam::aws:policy/[\w+=,.@/-]{1,512}$")
-DURATION_RE = re.compile(r"^PT([1-9]|1[0-2])H$")
 
 app = Flask(__name__)
 logging.basicConfig(level=logging.INFO, format="%(message)s")
@@ -336,15 +335,12 @@ def create_permission_set():
     dry_run = body.get("dry_run", True) is not False
     name = body.get("name", "")
     desc = (body.get("description") or name)[:700]
-    duration = body.get("session_duration", "PT8H")
     managed = body.get("managed_policies") or []
     inline = body.get("inline_policy")
     assign = body.get("assignment") or {}
 
     if not PS_NAME_RE.match(name):
         raise ApiError("Permission set name: 1-32 chars of letters, digits and + = , . @ _ -")
-    if not DURATION_RE.match(duration):
-        raise ApiError("Session duration must be PT1H to PT12H.")
     for arn in managed:
         if not AWS_MANAGED_ARN_RE.match(arn) and not POLICY_ARN_RE.match(arn):
             raise ApiError(f"Not a valid managed policy ARN: {arn}")
@@ -361,7 +357,7 @@ def create_permission_set():
     for a in accounts:
         _need_account(a)
 
-    plan = {"name": name, "description": desc, "session_duration": duration, "managed_policies": managed,
+    plan = {"name": name, "description": desc, "managed_policies": managed,
             "inline_policy": inline_doc, "assignment": {"group_name": group_name, "account_ids": accounts},
             "dry_run": dry_run}
     sess = sso_session()
@@ -387,8 +383,8 @@ def create_permission_set():
     if dry_run:
         return jsonify(plan)
 
-    ps_arn = sso.create_permission_set(InstanceArn=arn_instance, Name=name, Description=desc,
-                                       SessionDuration=duration)["PermissionSet"]["PermissionSetArn"]
+    # No SessionDuration: Identity Center's default applies.
+    ps_arn = sso.create_permission_set(InstanceArn=arn_instance, Name=name, Description=desc)["PermissionSet"]["PermissionSetArn"]
     try:
         for arn in managed:
             if AWS_MANAGED_ARN_RE.match(arn):
