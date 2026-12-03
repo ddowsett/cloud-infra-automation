@@ -1,0 +1,87 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  Spoke-account IAM role for the IAM Identity Center / policy tool (iam-sso app).
+  Deployed to child accounts via StackSet. Assumed by CloudInfraEc2Role in the
+  tooling account (344327960130). Lets the tool edit EXISTING customer-managed
+  policies (new policy version) and EXISTING inline role policies. It cannot
+  create/delete roles or policies, attach/detach policies, or change trust
+  policies. Reads of current state come from AWS Config, not this role.
+Parameters:
+  ToolingAccountId:
+    Type: String
+    Default: '344327960130'
+  TrustedRoleName:
+    Type: String
+    Default: 'CloudInfraEc2Role'
+  EditRoleName:
+    Type: String
+    Default: 'CsaaIamPolicyEditRole'
+Resources:
+  IamPolicyEditRole:
+    Type: 'AWS::IAM::Role'
+    Properties:
+      RoleName: !Ref EditRoleName
+      Description: 'Edit existing IAM managed/inline policies for the iam-sso tool.'
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              AWS: !Sub 'arn:${AWS::Partition}:iam::${ToolingAccountId}:role/${TrustedRoleName}'
+            Action: 'sts:AssumeRole'
+      Policies:
+        - PolicyName: 'CsaaIamPolicyEditPolicy'
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: 'EditManagedPolicies'
+                Effect: Allow
+                Action:
+                  - 'iam:GetPolicy'
+                  - 'iam:ListPolicyVersions'
+                  - 'iam:CreatePolicyVersion'
+                  - 'iam:DeletePolicyVersion'
+                Resource: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/*'
+              - Sid: 'EditInlineRolePolicies'
+                Effect: Allow
+                Action:
+                  - 'iam:GetRolePolicy'
+                  - 'iam:PutRolePolicy'
+                Resource: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/*'
+              # Guard rails: the tool must not be able to rewrite itself, its
+              # caller, the other tooling roles, Identity Center roles, or
+              # this role's own policy.
+              - Sid: 'ProtectedRoles'
+                Effect: Deny
+                Action:
+                  - 'iam:PutRolePolicy'
+                  - 'iam:GetRolePolicy'
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${EditRoleName}'
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${TrustedRoleName}'
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/CsaaRoute53ZoneSharingRole'
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/CsaaInfraResolverReadRole'
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/aws-reserved/sso.amazonaws.com/*'
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/aws-service-role/*'
+              - Sid: 'ProtectedPolicies'
+                Effect: Deny
+                Action:
+                  - 'iam:CreatePolicyVersion'
+                  - 'iam:DeletePolicyVersion'
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/CsaaIamPolicyEditPolicy'
+      Tags:
+        - Key: 'csaa:cost-center'
+          Value: '26860'
+        - Key: 'csaa:support-group'
+          Value: 'Cloud Infrastructure'
+        - Key: 'csaa:contact'
+          Value: 'dlcloudinfrastructure@csaa.com'
+        - Key: 'csaa:application'
+          Value: 'aws'
+        - Key: 'csaa:environment'
+          Value: 'prod'
+Outputs:
+  RoleArn:
+    Value: !GetAtt IamPolicyEditRole.Arn

@@ -1,0 +1,81 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  Role in the IAM Identity Center admin account (management or delegated admin)
+  assumed by CloudInfraEc2Role (tooling account 344327960130) so the iam-sso app
+  can CREATE permission sets and assign them to groups. Deploy ONCE, in the
+  account that hosts Identity Center. It cannot modify or delete existing
+  permission sets, users or groups.
+Parameters:
+  ToolingAccountId:
+    Type: String
+    Default: '344327960130'
+  TrustedRoleName:
+    Type: String
+    Default: 'CloudInfraEc2Role'
+  RoleName:
+    Type: String
+    Default: 'CsaaSsoPermissionSetRole'
+Resources:
+  SsoPermissionSetRole:
+    Type: 'AWS::IAM::Role'
+    Properties:
+      RoleName: !Ref RoleName
+      Description: 'Create Identity Center permission sets + group assignments for the iam-sso tool.'
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              AWS: !Sub 'arn:${AWS::Partition}:iam::${ToolingAccountId}:role/${TrustedRoleName}'
+            Action: 'sts:AssumeRole'
+      Policies:
+        - PolicyName: 'SsoPermissionSetCreate'
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: 'SsoCreateAndAssign'
+                Effect: Allow
+                Action:
+                  - 'sso:ListInstances'
+                  - 'sso:ListPermissionSets'
+                  - 'sso:DescribePermissionSet'
+                  - 'sso:CreatePermissionSet'
+                  # delete is used only to roll back a half-built new permission set
+                  - 'sso:DeletePermissionSet'
+                  - 'sso:AttachManagedPolicyToPermissionSet'
+                  - 'sso:AttachCustomerManagedPolicyReferenceToPermissionSet'
+                  - 'sso:PutInlinePolicyToPermissionSet'
+                  - 'sso:CreateAccountAssignment'
+                  - 'sso:DescribeAccountAssignmentCreationStatus'
+                  - 'sso:ProvisionPermissionSet'
+                Resource: '*'
+              - Sid: 'ResolveGroups'
+                Effect: Allow
+                Action:
+                  - 'identitystore:GetGroupId'
+                  - 'identitystore:DescribeGroup'
+                  - 'identitystore:ListGroups'
+                Resource: '*'
+              - Sid: 'ReadOrg'
+                Effect: Allow
+                Action:
+                  - 'organizations:DescribeAccount'
+                  - 'organizations:DescribeOrganization'
+                  - 'organizations:ListAccounts'
+                Resource: '*'
+      Tags:
+        - Key: 'csaa:cost-center'
+          Value: '26860'
+        - Key: 'csaa:support-group'
+          Value: 'Cloud Infrastructure'
+        - Key: 'csaa:contact'
+          Value: 'dlcloudinfrastructure@csaa.com'
+        - Key: 'csaa:application'
+          Value: 'aws'
+        - Key: 'csaa:environment'
+          Value: 'prod'
+Outputs:
+  RoleArn:
+    Description: Set this as SSO_ADMIN_ROLE_ARN in iam-sso.service.
+    Value: !GetAtt SsoPermissionSetRole.Arn

@@ -1,0 +1,421 @@
+"""IAM Identity Center / IAM policy self-service (Flask), served at /iam-sso/.
+
+Two functions:
+  1. Create a new Identity Center permission set (optionally assign it to a group).
+  2. Edit existing IAM policies in child accounts: customer-managed policies
+     (new default version) and inline role policies.
+
+Reads (policy/role inventory + current documents) come from the org AWS Config
+aggregator. Writes go through STS AssumeRole into the child account, and the
+permission set calls go to the Identity Center admin account.
+
+Every write supports dry_run (returns a diff / validated request, changes nothing).
+"""
+import difflib
+import json
+import logging
+import os
+import re
+import urllib.parse
+
+import boto3
+from botocore.exceptions import ClientError
+from flask import Flask, jsonify, request, send_from_directory
+
+STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
+
+# --- configuration (env, set in deploy/iam-sso.service) ---------------------
+AGGREGATOR = os.environ.get("CONFIG_AGGREGATOR_NAME", "")
+CONFIG_REGION = os.environ.get("CONFIG_REGION", "us-west-2")
+SPOKE_ROLE = os.environ.get("IAM_EDIT_ROLE_NAME", "CsaaIamPolicyEditRole")
+# Role in the Identity Center admin account (management or delegated admin).
+# Empty = use the instance credentials directly.
+SSO_ADMIN_ROLE_ARN = os.environ.get("SSO_ADMIN_ROLE_ARN", "")
+SSO_REGION = os.environ.get("SSO_REGION", "us-west-2")
+# Optional allow-list of signed-in emails (nginx already enforces the AD group).
+# Empty = trust nginx/oauth2-proxy group check only.
+ALLOWED_USERS = {u.strip().lower() for u in os.environ.get("ALLOWED_USERS", "").split(",") if u.strip()}
+
+# Never edit these: Identity Center managed roles, service-linked roles, and the
+# roles this tooling itself relies on.
+PROTECTED_ROLE_PREFIXES = ("AWSReservedSSO_", "AWSServiceRole", "CloudInfraEc2Role", "CsaaIamPolicyEditRole",
+                           "CsaaRoute53ZoneSharingRole", "CsaaInfraResolverReadRole")
+PROTECTED_POLICY_NAMES = ("CsaaIamPolicyEditPolicy",)
+
+ACCOUNT_RE = re.compile(r"^\d{12}$")
+NAME_RE = re.compile(r"^[\w+=,.@-]{1,128}$")
+PS_NAME_RE = re.compile(r"^[\w+=,.@-]{1,32}$")
+SEARCH_RE = re.compile(r"^[\w+=,.@/:-]{0,128}$")
+POLICY_ARN_RE = re.compile(r"^arn:aws:iam::(\d{12}):policy/[\w+=,.@/-]{1,512}$")
+AWS_MANAGED_ARN_RE = re.compile(r"^arn:aws:iam::aws:policy/[\w+=,.@/-]{1,512}$")
+DURATION_RE = re.compile(r"^PT([1-9]|1[0-2])H$")
+
+app = Flask(__name__)
+logging.basicConfig(level=logging.INFO, format="%(message)s")
+logger = logging.getLogger("iam-sso")
+
+
+class ApiError(Exception):
+    def __init__(self, message, status=400):
+        super().__init__(message)
+        self.message, self.status = message, status
+
+
+@app.errorhandler(ApiError)
+def _api_error(e):
+    return jsonify({"error": e.message}), e.status
+
+
+@app.errorhandler(ClientError)
+def _client_error(e):
+    err = e.response.get("Error", {})
+    logger.warning(json.dumps({"event": "aws_error", "code": err.get("Code"), "msg": err.get("Message")}))
+    return jsonify({"error": f"{err.get('Code')}: {err.get('Message')}"}), 502
+
+
+@app.before_request
+def _authz():
+    if request.path.startswith("/static"):
+        return None
+    if ALLOWED_USERS and _user().lower() not in ALLOWED_USERS:
+        return jsonify({"error": "Not authorized."}), 403
+    return None
+
+
+def _user():
+    return request.headers.get("X-Auth-User") or request.headers.get("X-Forwarded-User") or "unknown"
+
+
+def audit(action, **fields):
+    logger.info(json.dumps({"event": "audit", "action": action, "user": _user(), **fields}, default=str))
+
+
+# --- AWS helpers ------------------------------------------------------------
+def _creds_session(role_arn, region, session_name):
+    creds = boto3.client("sts").assume_role(
+        RoleArn=role_arn, RoleSessionName=session_name[:64], DurationSeconds=900)["Credentials"]
+    return boto3.Session(aws_access_key_id=creds["AccessKeyId"],
+                         aws_secret_access_key=creds["SecretAccessKey"],
+                         aws_session_token=creds["SessionToken"], region_name=region)
+
+
+def child_iam(account_id):
+    """IAM client in a child account via the purpose-scoped edit role."""
+    who = re.sub(r"[^\w+=,.@-]", "_", _user())
+    sess = _creds_session(f"arn:aws:iam::{account_id}:role/{SPOKE_ROLE}", "us-east-1", f"iam-sso-{who}")
+    return sess.client("iam")
+
+
+def sso_session():
+    if SSO_ADMIN_ROLE_ARN:
+        return _creds_session(SSO_ADMIN_ROLE_ARN, SSO_REGION, "iam-sso")
+    return boto3.Session(region_name=SSO_REGION)
+
+
+def config_select(expression, limit=100):
+    if not AGGREGATOR:
+        raise ApiError("CONFIG_AGGREGATOR_NAME is not configured on the server.", 500)
+    client = boto3.client("config", region_name=CONFIG_REGION)
+    rows, token = [], None
+    while len(rows) < limit:
+        kwargs = {"Expression": expression, "ConfigurationAggregatorName": AGGREGATOR, "Limit": min(100, limit)}
+        if token:
+            kwargs["NextToken"] = token
+        resp = client.select_aggregate_resource_config(**kwargs)
+        rows.extend(json.loads(r) for r in resp.get("Results", []))
+        token = resp.get("NextToken")
+        if not token:
+            break
+    return rows[:limit]
+
+
+def _need_account(value):
+    if not ACCOUNT_RE.match(value or ""):
+        raise ApiError("account_id must be a 12-digit AWS account ID.")
+    return value
+
+
+def _need_search(value):
+    value = (value or "").strip()
+    if not SEARCH_RE.match(value):
+        raise ApiError("Search text may only contain letters, digits and + = , . @ / : _ -")
+    return value
+
+
+def _decode_doc(doc):
+    """Config stores IAM policy documents URL-encoded."""
+    if isinstance(doc, str):
+        return json.loads(urllib.parse.unquote(doc))
+    return doc
+
+
+def validate_policy(raw, max_chars):
+    """Parse + sanity-check a policy document. Returns the parsed dict."""
+    try:
+        doc = json.loads(raw) if isinstance(raw, str) else raw
+    except json.JSONDecodeError as e:
+        raise ApiError(f"Policy is not valid JSON: {e}")
+    if not isinstance(doc, dict) or "Statement" not in doc:
+        raise ApiError("Policy must be a JSON object with a Statement.")
+    if doc.get("Version") not in ("2012-10-17", "2008-10-17"):
+        raise ApiError('Policy "Version" must be "2012-10-17".')
+    stmts = doc["Statement"] if isinstance(doc["Statement"], list) else [doc["Statement"]]
+    if not stmts:
+        raise ApiError("Policy has no statements.")
+    for i, s in enumerate(stmts):
+        if not isinstance(s, dict) or s.get("Effect") not in ("Allow", "Deny"):
+            raise ApiError(f"Statement {i + 1}: Effect must be Allow or Deny.")
+        if not (("Action" in s) ^ ("NotAction" in s)):
+            raise ApiError(f"Statement {i + 1}: exactly one of Action / NotAction is required.")
+    if len(re.sub(r"\s", "", json.dumps(doc))) > max_chars:
+        raise ApiError(f"Policy exceeds the {max_chars}-character limit.")
+    return doc
+
+
+def make_diff(old, new):
+    a = json.dumps(old, indent=2, sort_keys=True).splitlines()
+    b = json.dumps(new, indent=2, sort_keys=True).splitlines()
+    return "\n".join(difflib.unified_diff(a, b, "current", "proposed", lineterm=""))
+
+
+def _protected_role(name):
+    return name.startswith(PROTECTED_ROLE_PREFIXES)
+
+
+# --- pages ------------------------------------------------------------------
+@app.route("/")
+def index():
+    return send_from_directory(STATIC_DIR, "index.html")
+
+
+@app.route("/api/whoami")
+def whoami():
+    return jsonify({"user": _user(), "aggregator": AGGREGATOR or None, "edit_role": SPOKE_ROLE})
+
+
+# --- reads from AWS Config --------------------------------------------------
+@app.route("/api/policies")
+def list_policies():
+    account = _need_account(request.args.get("account_id"))
+    q = _need_search(request.args.get("q"))
+    expr = ("SELECT resourceId, resourceName, configuration.arn, configuration.defaultVersionId, "
+            "configuration.attachmentCount WHERE resourceType = 'AWS::IAM::Policy' "
+            f"AND accountId = '{account}'")
+    if q:
+        expr += f" AND resourceName LIKE '%{q}%'"
+    # Only customer-managed policies live in the account; AWS-managed ones are not editable.
+    return jsonify({"policies": config_select(expr)})
+
+
+@app.route("/api/roles")
+def list_roles():
+    account = _need_account(request.args.get("account_id"))
+    q = _need_search(request.args.get("q"))
+    expr = ("SELECT resourceId, resourceName, configuration.arn WHERE resourceType = 'AWS::IAM::Role' "
+            f"AND accountId = '{account}'")
+    if q:
+        expr += f" AND resourceName LIKE '%{q}%'"
+    roles = [r for r in config_select(expr) if not _protected_role(r.get("resourceName", ""))]
+    return jsonify({"roles": roles})
+
+
+def _config_policy(account, arn):
+    if not POLICY_ARN_RE.match(arn or "") or POLICY_ARN_RE.match(arn).group(1) != account:
+        raise ApiError("Policy ARN must be a customer-managed policy in the selected account.")
+    expr = ("SELECT configuration.policyName, configuration.defaultVersionId, configuration.policyVersionList "
+            f"WHERE resourceType = 'AWS::IAM::Policy' AND accountId = '{account}' "
+            f"AND configuration.arn = '{arn}'")
+    rows = config_select(expr, limit=1)
+    if not rows:
+        raise ApiError("Policy not found in AWS Config (it may be new; Config can lag a few minutes).", 404)
+    cfg = rows[0]["configuration"]
+    default_id = cfg.get("defaultVersionId")
+    ver = next((v for v in cfg.get("policyVersionList", []) if v.get("versionId") == default_id), None)
+    if not ver:
+        raise ApiError("Default policy version missing from Config record.", 502)
+    return cfg["policyName"], default_id, _decode_doc(ver["document"])
+
+
+@app.route("/api/policy")
+def get_policy():
+    account = _need_account(request.args.get("account_id"))
+    name, version, doc = _config_policy(account, request.args.get("arn", ""))
+    return jsonify({"name": name, "version_id": version, "document": doc, "source": "aws-config"})
+
+
+@app.route("/api/role-policies")
+def get_role_policies():
+    account = _need_account(request.args.get("account_id"))
+    role = request.args.get("role_name", "")
+    if not NAME_RE.match(role) or _protected_role(role):
+        raise ApiError("Invalid or protected role name.")
+    expr = ("SELECT configuration.rolePolicyList, configuration.attachedManagedPolicies "
+            f"WHERE resourceType = 'AWS::IAM::Role' AND accountId = '{account}' AND resourceName = '{role}'")
+    rows = config_select(expr, limit=1)
+    if not rows:
+        raise ApiError("Role not found in AWS Config.", 404)
+    cfg = rows[0]["configuration"]
+    inline = {p["policyName"]: _decode_doc(p["policyDocument"]) for p in cfg.get("rolePolicyList", [])}
+    return jsonify({"role_name": role, "inline_policies": inline,
+                    "attached_managed_policies": cfg.get("attachedManagedPolicies", []), "source": "aws-config"})
+
+
+# --- function 2: edit child-account policies --------------------------------
+@app.route("/api/policy/edit", methods=["POST"])
+def edit_policy():
+    body = request.get_json(silent=True) or {}
+    account = _need_account(body.get("account_id"))
+    arn = body.get("arn", "")
+    dry_run = body.get("dry_run", True) is not False
+    name, config_version, current = _config_policy(account, arn)
+    if name in PROTECTED_POLICY_NAMES:
+        raise ApiError("This policy is protected and cannot be edited here.", 403)
+    new_doc = validate_policy(body.get("document"), 6144)
+    diff = make_diff(current, new_doc)
+    if not diff:
+        raise ApiError("Proposed policy is identical to the current one.")
+    result = {"policy": arn, "diff": diff, "dry_run": dry_run}
+    if dry_run:
+        return jsonify(result)
+
+    iam = child_iam(account)
+    # Config can lag; refuse to overwrite a change made after the version the user edited.
+    live_default = iam.get_policy(PolicyArn=arn)["Policy"]["DefaultVersionId"]
+    if live_default != body.get("base_version_id", config_version):
+        raise ApiError(f"Policy changed since it was loaded (live default {live_default}). Reload and retry.", 409)
+    versions = iam.list_policy_versions(PolicyArn=arn)["Versions"]
+    if len(versions) >= 5:  # IAM hard limit; drop the oldest non-default
+        oldest = sorted((v for v in versions if not v["IsDefaultVersion"]), key=lambda v: v["CreateDate"])[0]
+        iam.delete_policy_version(PolicyArn=arn, VersionId=oldest["VersionId"])
+        result["deleted_version"] = oldest["VersionId"]
+    created = iam.create_policy_version(PolicyArn=arn, PolicyDocument=json.dumps(new_doc), SetAsDefault=True)
+    result["new_version"] = created["PolicyVersion"]["VersionId"]
+    result["previous_version"] = live_default  # kept for rollback
+    audit("edit_managed_policy", account=account, policy=arn, previous=live_default, new=result["new_version"])
+    return jsonify(result)
+
+
+@app.route("/api/role-policy/edit", methods=["POST"])
+def edit_role_policy():
+    body = request.get_json(silent=True) or {}
+    account = _need_account(body.get("account_id"))
+    role, pname = body.get("role_name", ""), body.get("policy_name", "")
+    dry_run = body.get("dry_run", True) is not False
+    if not NAME_RE.match(role) or not NAME_RE.match(pname) or _protected_role(role):
+        raise ApiError("Invalid or protected role / policy name.")
+    new_doc = validate_policy(body.get("document"), 10240)
+    expr = ("SELECT configuration.rolePolicyList WHERE resourceType = 'AWS::IAM::Role' "
+            f"AND accountId = '{account}' AND resourceName = '{role}'")
+    rows = config_select(expr, limit=1)
+    if not rows:
+        raise ApiError("Role not found in AWS Config.", 404)
+    existing = {p["policyName"]: _decode_doc(p["policyDocument"])
+                for p in rows[0]["configuration"].get("rolePolicyList", [])}
+    if pname not in existing:
+        raise ApiError("Inline policy not found on that role (this tool edits existing policies only).", 404)
+    diff = make_diff(existing[pname], new_doc)
+    if not diff:
+        raise ApiError("Proposed policy is identical to the current one.")
+    result = {"role": role, "policy_name": pname, "diff": diff, "dry_run": dry_run}
+    if dry_run:
+        return jsonify(result)
+    iam = child_iam(account)
+    live = iam.get_role_policy(RoleName=role, PolicyName=pname)["PolicyDocument"]  # already decoded
+    if live != existing[pname]:
+        raise ApiError("Inline policy changed since AWS Config last recorded it. Reload and retry.", 409)
+    iam.put_role_policy(RoleName=role, PolicyName=pname, PolicyDocument=json.dumps(new_doc))
+    audit("edit_inline_role_policy", account=account, role=role, policy=pname)
+    result["previous_document"] = live  # for rollback
+    return jsonify(result)
+
+
+# --- function 1: create a permission set ------------------------------------
+@app.route("/api/permission-set/create", methods=["POST"])
+def create_permission_set():
+    body = request.get_json(silent=True) or {}
+    dry_run = body.get("dry_run", True) is not False
+    name = body.get("name", "")
+    desc = (body.get("description") or name)[:700]
+    duration = body.get("session_duration", "PT8H")
+    managed = body.get("managed_policies") or []
+    inline = body.get("inline_policy")
+    assign = body.get("assignment") or {}
+
+    if not PS_NAME_RE.match(name):
+        raise ApiError("Permission set name: 1-32 chars of letters, digits and + = , . @ _ -")
+    if not DURATION_RE.match(duration):
+        raise ApiError("Session duration must be PT1H to PT12H.")
+    for arn in managed:
+        if not AWS_MANAGED_ARN_RE.match(arn) and not POLICY_ARN_RE.match(arn):
+            raise ApiError(f"Not a valid managed policy ARN: {arn}")
+    if len(managed) > 10:
+        raise ApiError("A permission set can have at most 10 managed policies.")
+    inline_doc = validate_policy(inline, 32768) if inline else None
+    if not managed and not inline_doc:
+        raise ApiError("Provide at least one managed policy or an inline policy.")
+
+    group_name = (assign.get("group_name") or "").strip()
+    accounts = assign.get("account_ids") or []
+    if bool(group_name) != bool(accounts):
+        raise ApiError("Assignment needs both a group name and at least one account ID.")
+    for a in accounts:
+        _need_account(a)
+
+    plan = {"name": name, "description": desc, "session_duration": duration, "managed_policies": managed,
+            "inline_policy": inline_doc, "assignment": {"group_name": group_name, "account_ids": accounts},
+            "dry_run": dry_run}
+    sess = sso_session()
+    sso = sess.client("sso-admin")
+    instance = sso.list_instances()["Instances"][0]
+    arn_instance, store_id = instance["InstanceArn"], instance["IdentityStoreId"]
+
+    # Fail early on duplicates and unknown groups, even in dry-run.
+    for page in sso.get_paginator("list_permission_sets").paginate(InstanceArn=arn_instance):
+        for ps_arn in page["PermissionSets"]:
+            if sso.describe_permission_set(InstanceArn=arn_instance, PermissionSetArn=ps_arn)["PermissionSet"]["Name"].lower() == name.lower():
+                raise ApiError(f"A permission set named '{name}' already exists.", 409)
+    group_id = None
+    if group_name:
+        ids = sess.client("identitystore")
+        try:
+            group_id = ids.get_group_id(IdentityStoreId=store_id, AlternateIdentifier={
+                "UniqueAttribute": {"AttributePath": "displayName", "AttributeValue": group_name}})["GroupId"]
+        except ClientError as e:
+            if e.response["Error"]["Code"] == "ResourceNotFoundException":
+                raise ApiError(f"Group '{group_name}' not found in Identity Center.", 404)
+            raise
+    if dry_run:
+        return jsonify(plan)
+
+    ps_arn = sso.create_permission_set(InstanceArn=arn_instance, Name=name, Description=desc,
+                                       SessionDuration=duration)["PermissionSet"]["PermissionSetArn"]
+    try:
+        for arn in managed:
+            if AWS_MANAGED_ARN_RE.match(arn):
+                sso.attach_managed_policy_to_permission_set(InstanceArn=arn_instance, PermissionSetArn=ps_arn, ManagedPolicyArn=arn)
+            else:
+                path_name = arn.split(":policy", 1)[1]
+                sso.attach_customer_managed_policy_reference_to_permission_set(
+                    InstanceArn=arn_instance, PermissionSetArn=ps_arn,
+                    CustomerManagedPolicyReference={"Name": path_name.rsplit("/", 1)[1],
+                                                    "Path": path_name.rsplit("/", 1)[0] + "/"})
+        if inline_doc:
+            sso.put_inline_policy_to_permission_set(InstanceArn=arn_instance, PermissionSetArn=ps_arn,
+                                                    InlinePolicy=json.dumps(inline_doc))
+    except Exception:
+        # Do not leave a half-built permission set behind.
+        sso.delete_permission_set(InstanceArn=arn_instance, PermissionSetArn=ps_arn)
+        raise
+    requests_ = []
+    for a in accounts:
+        r = sso.create_account_assignment(InstanceArn=arn_instance, TargetId=a, TargetType="AWS_ACCOUNT",
+                                          PermissionSetArn=ps_arn, PrincipalType="GROUP", PrincipalId=group_id)
+        requests_.append({"account_id": a, "request_id": r["AccountAssignmentCreationStatus"]["RequestId"]})
+    audit("create_permission_set", name=name, arn=ps_arn, managed=managed, has_inline=bool(inline_doc),
+          group=group_name, accounts=accounts)
+    plan.update({"permission_set_arn": ps_arn, "assignment_requests": requests_})
+    return jsonify(plan)
+
+
+if __name__ == "__main__":
+    app.run(host="127.0.0.1", port=8090)

@@ -8,6 +8,7 @@ Description: >
     - Assume the zone-sharing + resolver-read spoke roles in every account.
     - Query the org Config aggregator (URL resolver: zone discovery + ENI attribution).
     - Read Route 53 in THIS (tooling) account directly (for zones that live here).
+    - Read the oauth2-proxy secrets from SSM Parameter Store (Entra SSO on nginx).
   It does NOT have full IAM or any broad permissions.
 
   Deploy ONLY in the tooling account 344327960130 (not org-wide).
@@ -21,10 +22,24 @@ Parameters:
     Type: String
     Default: 'CsaaInfraResolverReadRole'
     Description: Name of the read-only resolver role deployed to every spoke account.
+  IamPolicyEditSpokeRoleName:
+    Type: String
+    Default: 'CsaaIamPolicyEditRole'
+    Description: Name of the IAM policy edit role deployed to child accounts (iam-sso app).
+  SsoPermissionSetRoleName:
+    Type: String
+    Default: 'CsaaSsoPermissionSetRole'
+    Description: Name of the permission-set role in the Identity Center admin account (iam-sso app).
   InstanceRoleName:
     Type: String
     Default: 'CloudInfraEc2Role'
     Description: Name of the instance role created in the tooling account.
+  Oauth2SsmPathPrefix:
+    Type: String
+    Default: '/cloud-infra/oauth2'
+    Description: >
+      SSM Parameter Store path prefix holding the oauth2-proxy client-secret and
+      cookie-secret (SecureString). The instance role may read + decrypt these.
 
 Resources:
   InstanceRole:
@@ -57,6 +72,15 @@ Resources:
                 Effect: Allow
                 Action: 'sts:AssumeRole'
                 Resource: !Sub 'arn:${AWS::Partition}:iam::*:role/${ResolverReadSpokeRoleName}'
+              # iam-sso app: edit policies in child accounts, create permission sets in the IC account.
+              - Sid: 'AssumeIamPolicyEditRole'
+                Effect: Allow
+                Action: 'sts:AssumeRole'
+                Resource: !Sub 'arn:${AWS::Partition}:iam::*:role/${IamPolicyEditSpokeRoleName}'
+              - Sid: 'AssumeSsoPermissionSetRole'
+                Effect: Allow
+                Action: 'sts:AssumeRole'
+                Resource: !Sub 'arn:${AWS::Partition}:iam::*:role/${SsoPermissionSetRoleName}'
         - PolicyName: 'ConfigAggregatorRead'
           PolicyDocument:
             Version: '2012-10-17'
@@ -100,6 +124,31 @@ Resources:
                 Resource:
                   - !Sub 'arn:${AWS::Partition}:dynamodb:*:${AWS::AccountId}:table/csaa-url-resolver'
                   - !Sub 'arn:${AWS::Partition}:dynamodb:*:${AWS::AccountId}:table/csaa-url-resolver/index/*'
+        - PolicyName: 'Oauth2SsmRead'
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              # Read the oauth2-proxy client-secret + cookie-secret (SecureString)
+              # that the oauth2-proxy systemd unit pulls at start. Scoped to the
+              # specific parameter path in THIS account/region.
+              - Sid: 'ReadOauth2Secrets'
+                Effect: Allow
+                Action:
+                  - 'ssm:GetParameter'
+                  - 'ssm:GetParameters'
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:ssm:*:${AWS::AccountId}:parameter${Oauth2SsmPathPrefix}/*'
+              # Decrypt the SecureString values. Constrained to SSM usage only so
+              # the role cannot use the KMS key for anything else. The default
+              # SSM key (alias/aws/ssm) is used unless the parameters were created
+              # with a customer-managed key.
+              - Sid: 'DecryptOauth2Secrets'
+                Effect: Allow
+                Action: 'kms:Decrypt'
+                Resource: '*'
+                Condition:
+                  StringEquals:
+                    'kms:ViaService': !Sub 'ssm.${AWS::Region}.amazonaws.com'
       Tags:
         - Key: 'csaa:cost-center'
           Value: '26860'
@@ -126,5 +175,7 @@ Outputs:
   InstanceRoleName:
     Value: !Ref InstanceRoleName
   InstanceProfileName:
-    Description: Attach this instance profile to i-09daf85c55e1ab7f7 (and the prod instance).
+    Description: >
+      Attach this instance profile to the dev instance (i-0107991ec9add020e) and
+      the prod instance created by infra/cloudinfraweb-ec2.yaml.
     Value: !Ref InstanceProfile

@@ -9,6 +9,7 @@ by URL path:
 |------|-----|---------|---------|
 | `/url-lookup/` | `url-lookup/` (FastAPI) | 127.0.0.1:8000 | Resolve a URL/hostname to its AWS account + resource |
 | `/zone-sharing/` | `zone-sharing/` (Flask) | 127.0.0.1:8080 | Cross-account Route 53 private hosted zone sharing |
+| `/iam-sso/` | `iam-sso/` (Flask) | 127.0.0.1:8090 | Create Identity Center permission sets; edit child-account IAM policies (reads from AWS Config) |
 
 Both bind to **loopback only**; nginx is the sole entry point and routes by path
 (stripping the prefix so each app serves from `/`).
@@ -61,6 +62,15 @@ sudo dnf install -y nginx
 sudo cp cloud-infra-automation/nginx/cloud-infra.conf /etc/nginx/conf.d/
 sudo nginx -t && sudo systemctl enable --now nginx && sudo systemctl reload nginx
 ```
+
+## IAM Identity Center tool (iam-sso)
+Deploy order:
+1. StackSet `iam/CsaaIamPolicyEditRole-stackset.yaml` to child accounts (write role, edits existing policies only).
+2. `iam/CsaaSsoPermissionSetRole.yaml` once, in the Identity Center admin account.
+3. Update the `CloudInfraEc2Role` stack (adds `sts:AssumeRole` on both roles).
+4. On the instance: `cd iam-sso && sudo bash deploy/install.sh`, then set `SSO_ADMIN_ROLE_ARN` in `/etc/systemd/system/iam-sso.service` and restart (aggregator defaults to `us-regions`).
+5. Reload nginx. `/iam-sso/` currently allows any signed-in user; restrict later by pointing its `auth_request` at `/oauth2/auth/<GROUP_OBJECT_ID>`.
+Every write is previewed first (dry run) and logged as a JSON `audit` line in journald (`journalctl -u iam-sso`).
 
 ## Acceptance test (URL lookup)
 
