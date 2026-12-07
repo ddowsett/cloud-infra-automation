@@ -15,6 +15,9 @@ Environment=CONFIG_REGION=us-west-2
 Environment=SSO_REGION=us-west-2
 Environment=SSO_ADMIN_ROLE_ARN=arn:aws:iam::573558683154:role/CsaaIdentityCenterPermissionSetRole
 Environment=IAM_EDIT_ROLE_NAME=CsaaIdentityCenterPolicyEditRole
+# One DynamoDB record per applied change (tooling account 344327960130).
+Environment=REQUESTS_TABLE=csaa-identity-center-requests
+Environment=REQUESTS_REGION=us-west-2
 # Optional comma-separated email allow-list on top of the nginx AD group check.
 Environment=ALLOWED_USERS=
 # Bind to loopback only -- nginx fronts it at /iam-sso/.

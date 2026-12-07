@@ -1,0 +1,74 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  DynamoDB table 'csaa-identity-center-requests' for the IAM Identity Center tool
+  (iam-sso app). One record per change applied through the tool (permission set
+  created, managed policy edited, inline role policy edited), keyed by the
+  ServiceNow request number, with the account and the role/policy changed.
+  Previews are not recorded.
+  Deploy in the tooling account 344327960130 only (us-west-2).
+Parameters:
+  TableName:
+    Type: String
+    Default: 'csaa-identity-center-requests'
+    Description: Name of the request-tracking table.
+Resources:
+  IdentityCenterRequestsTable:
+    Type: 'AWS::DynamoDB::Table'
+    Properties:
+      TableName: !Ref TableName
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: 'request_number'
+          AttributeType: 'S'
+        - AttributeName: 'timestamp'
+          AttributeType: 'S'
+        - AttributeName: 'date'
+          AttributeType: 'S'
+        - AttributeName: 'account_id'
+          AttributeType: 'S'
+      # One REQ can drive several changes, so the sort key is the change time.
+      KeySchema:
+        - AttributeName: 'request_number'
+          KeyType: 'HASH'
+        - AttributeName: 'timestamp'
+          KeyType: 'RANGE'
+      # GSI to list everything submitted on a given day (date = YYYY-MM-DD, UTC).
+      GlobalSecondaryIndexes:
+        - IndexName: 'date-timestamp-index'
+          KeySchema:
+            - AttributeName: 'date'
+              KeyType: 'HASH'
+            - AttributeName: 'timestamp'
+              KeyType: 'RANGE'
+          Projection:
+            ProjectionType: ALL
+        # GSI to list every change made in one AWS account.
+        - IndexName: 'account_id-timestamp-index'
+          KeySchema:
+            - AttributeName: 'account_id'
+              KeyType: 'HASH'
+            - AttributeName: 'timestamp'
+              KeyType: 'RANGE'
+          Projection:
+            ProjectionType: ALL
+      # Records are retained INDEFINITELY -- no TTL / auto-expiry configured.
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      SSESpecification:
+        SSEEnabled: true
+      Tags:
+        - Key: 'csaa:cost-center'
+          Value: '26860'
+        - Key: 'csaa:support-group'
+          Value: 'Cloud Infrastructure'
+        - Key: 'csaa:contact'
+          Value: 'dlcloudinfrastructure@csaa.com'
+        - Key: 'csaa:application'
+          Value: 'aws'
+        - Key: 'csaa:environment'
+          Value: 'prod'
+Outputs:
+  TableName:
+    Value: !Ref IdentityCenterRequestsTable
+  TableArn:
+    Value: !GetAtt IdentityCenterRequestsTable.Arn

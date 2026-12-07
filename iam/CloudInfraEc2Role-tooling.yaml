@@ -124,6 +124,13 @@ Resources:
                 Resource:
                   - !Sub 'arn:${AWS::Partition}:dynamodb:*:${AWS::AccountId}:table/csaa-url-resolver'
                   - !Sub 'arn:${AWS::Partition}:dynamodb:*:${AWS::AccountId}:table/csaa-url-resolver/index/*'
+              # iam-sso app: one record per applied change, keyed by ServiceNow REQ.
+              - Sid: 'IdentityCenterRequestsPutItem'
+                Effect: Allow
+                Action:
+                  - 'dynamodb:PutItem'
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:dynamodb:*:${AWS::AccountId}:table/csaa-identity-center-requests'
         - PolicyName: 'Oauth2SsmRead'
           PolicyDocument:
             Version: '2012-10-17'

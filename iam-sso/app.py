@@ -17,6 +17,7 @@ import logging
 import os
 import re
 import urllib.parse
+from datetime import datetime, timezone
 
 import boto3
 from botocore.exceptions import ClientError
@@ -32,6 +33,9 @@ SPOKE_ROLE = os.environ.get("IAM_EDIT_ROLE_NAME", "CsaaIdentityCenterPolicyEditR
 # Empty = use the instance credentials directly.
 SSO_ADMIN_ROLE_ARN = os.environ.get("SSO_ADMIN_ROLE_ARN", "")
 SSO_REGION = os.environ.get("SSO_REGION", "us-west-2")
+# DynamoDB table (tooling account) with one record per applied change. Empty = disabled.
+REQUESTS_TABLE = os.environ.get("REQUESTS_TABLE", "csaa-identity-center-requests")
+REQUESTS_REGION = os.environ.get("REQUESTS_REGION", "us-west-2")
 # Optional allow-list of signed-in emails (nginx already enforces the AD group).
 # Empty = trust nginx/oauth2-proxy group check only.
 ALLOWED_USERS = {u.strip().lower() for u in os.environ.get("ALLOWED_USERS", "").split(",") if u.strip()}
@@ -110,7 +114,58 @@ def _session_name(req):
 
 
 def audit(action, **fields):
+    """Log an applied change to journald and record it in the requests table."""
     logger.info(json.dumps({"event": "audit", "action": action, "user": _user(), **fields}, default=str))
+    record_request(action, fields)
+
+
+_requests_table = None
+
+
+def _change_target(action, fields):
+    """Top-level 'which account / what changed' attributes for the requests table."""
+    if action == "edit_managed_policy":
+        return {"account_id": fields["account"], "target_type": "managed_policy",
+                "policy_name": fields["policy"].rsplit("/", 1)[-1], "policy_arn": fields["policy"]}
+    if action == "edit_inline_role_policy":
+        return {"account_id": fields["account"], "target_type": "role_inline_policy",
+                "role_name": fields["role"], "policy_name": fields["policy"]}
+    if action == "create_permission_set":
+        # The permission set lives in the Identity Center account; assigned_accounts are where it was granted.
+        ic_account = SSO_ADMIN_ROLE_ARN.split(":")[4] if SSO_ADMIN_ROLE_ARN else "local"
+        out = {"account_id": ic_account, "target_type": "permission_set",
+               "permission_set_name": fields["name"], "permission_set_arn": fields["arn"]}
+        if fields.get("accounts"):
+            out["assigned_accounts"] = list(fields["accounts"])
+        return out
+    return {}
+
+
+def record_request(action, fields):
+    """One DynamoDB item per applied change. FAIL SOFT: the AWS change has already
+    happened, so a tracking failure is logged and never returned to the user as an error."""
+    global _requests_table
+    if not REQUESTS_TABLE or not fields.get("request_number"):
+        return
+    now = datetime.now(timezone.utc)
+    item = {
+        "request_number": fields["request_number"],
+        "timestamp": now.isoformat(timespec="milliseconds"),  # sort key; unique per change
+        "date": now.strftime("%Y-%m-%d"),                       # UTC
+        "time": now.strftime("%H:%M:%S"),                       # UTC
+        "action": action,
+        **_change_target(action, fields),
+        # Placeholder until SSO is in front of the app; then this is the signed-in email.
+        "submitted_by": _user(),
+        "details": json.dumps({k: v for k, v in fields.items() if k != "request_number"}, default=str),
+    }
+    try:
+        if _requests_table is None:
+            _requests_table = boto3.resource("dynamodb", region_name=REQUESTS_REGION).Table(REQUESTS_TABLE)
+        _requests_table.put_item(Item=item)
+    except Exception as e:  # noqa: BLE001
+        logger.warning(json.dumps({"event": "request_record_failed", "request_number": item["request_number"],
+                                   "error": str(e)}))
 
 
 # --- AWS helpers ------------------------------------------------------------

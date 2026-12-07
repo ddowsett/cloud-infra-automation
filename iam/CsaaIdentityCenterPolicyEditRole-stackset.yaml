@@ -15,7 +15,7 @@ Parameters:
     Default: 'CloudInfraEc2Role'
   EditRoleName:
     Type: String
-    Default: 'CsaaIamPolicyEditRole'
+    Default: 'CsaaIdentityCenterPolicyEditRole'
 Resources:
   IamPolicyEditRole:
     Type: 'AWS::IAM::Role'
@@ -31,7 +31,7 @@ Resources:
               AWS: !Sub 'arn:${AWS::Partition}:iam::${ToolingAccountId}:role/${TrustedRoleName}'
             Action: 'sts:AssumeRole'
       Policies:
-        - PolicyName: 'CsaaIamPolicyEditPolicy'
+        - PolicyName: 'CsaaIdentityCenterPolicyEditPolicy'
           PolicyDocument:
             Version: '2012-10-17'
             Statement:
@@ -70,7 +70,7 @@ Resources:
                   - 'iam:CreatePolicyVersion'
                   - 'iam:DeletePolicyVersion'
                 Resource:
-                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/CsaaIamPolicyEditPolicy'
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/CsaaIdentityCenterPolicyEditPolicy'
       Tags:
         - Key: 'csaa:cost-center'
           Value: '26860'

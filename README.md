@@ -70,6 +70,7 @@ Deploy order:
 3. Update the `CloudInfraEc2Role` stack (adds `sts:AssumeRole` on both roles).
 4. On the instance: `cd iam-sso && sudo bash deploy/install.sh`, then set `SSO_ADMIN_ROLE_ARN` in `/etc/systemd/system/iam-sso.service` and restart (aggregator defaults to `us-regions`).
 5. Until SSO is live, dev uses `nginx/cloud-infra-interim.conf` (no login): `sudo cp nginx/cloud-infra-interim.conf /etc/nginx/conf.d/cloud-infra.conf`, then `nginx -t` and reload. Once SSO is live, `nginx/cloud-infra.conf` allows any signed-in user on `/iam-sso/`; restrict later by pointing its `auth_request` at `/oauth2/auth/<GROUP_OBJECT_ID>`.
+Every applied change also writes one item to DynamoDB table `csaa-identity-center-requests` (`iam/csaa-identity-center-requests-table.yaml`, 344327960130): `request_number`, `date`, `time` (UTC), `action`, `submitted_by`, `details`.
 Every write is previewed first (dry run) and logged as a JSON `audit` line in journald (`journalctl -u iam-sso`).
 
 ## Acceptance test (URL lookup)

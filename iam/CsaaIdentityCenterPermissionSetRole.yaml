@@ -14,7 +14,7 @@ Parameters:
     Default: 'CloudInfraEc2Role'
   RoleName:
     Type: String
-    Default: 'CsaaSsoPermissionSetRole'
+    Default: 'CsaaIdentityCenterPermissionSetRole'
 Resources:
   SsoPermissionSetRole:
     Type: 'AWS::IAM::Role'
