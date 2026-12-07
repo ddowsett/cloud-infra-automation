@@ -3,8 +3,9 @@ Description: >
   Spoke-account IAM role for the IAM Identity Center / policy tool (iam-sso app).
   Deployed to child accounts via StackSet. Assumed by CloudInfraEc2Role in the
   tooling account (344327960130). Lets the tool edit EXISTING customer-managed
-  policies (new policy version) and EXISTING inline role policies. It cannot
-  create/delete roles or policies, attach/detach policies, or change trust
+  policies (new policy version), EXISTING inline role policies, and CREATE new
+  customer-managed policies (unattached). It cannot
+  create/delete roles, delete policies, attach/detach policies, or change trust
   policies. Reads of current state come from AWS Config, not this role.
 Parameters:
   ToolingAccountId:
@@ -42,6 +43,10 @@ Resources:
                   - 'iam:ListPolicyVersions'
                   - 'iam:CreatePolicyVersion'
                   - 'iam:DeletePolicyVersion'
+                  # Create NEW customer-managed policies (tagged with the ServiceNow REQ).
+                  # The role still cannot attach policies to anything.
+                  - 'iam:CreatePolicy'
+                  - 'iam:TagPolicy'
                 Resource: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/*'
               - Sid: 'EditInlineRolePolicies'
                 Effect: Allow

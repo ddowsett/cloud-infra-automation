@@ -124,7 +124,7 @@ _requests_table = None
 
 def _change_target(action, fields):
     """Top-level 'which account / what changed' attributes for the requests table."""
-    if action == "edit_managed_policy":
+    if action in ("edit_managed_policy", "create_managed_policy"):
         return {"account_id": fields["account"], "target_type": "managed_policy",
                 "policy_name": fields["policy"].rsplit("/", 1)[-1], "policy_arn": fields["policy"]}
     if action == "edit_inline_role_policy":
@@ -244,6 +244,8 @@ def validate_policy(raw, max_chars):
             raise ApiError(f"Statement {i + 1}: Effect must be Allow or Deny.")
         if not (("Action" in s) ^ ("NotAction" in s)):
             raise ApiError(f"Statement {i + 1}: exactly one of Action / NotAction is required.")
+        if not (s.get("Action") or s.get("NotAction")):
+            raise ApiError(f"Statement {i + 1}: Action list is empty.")
     if len(re.sub(r"\s", "", json.dumps(doc))) > max_chars:
         raise ApiError(f"Policy exceeds the {max_chars}-character limit.")
     return doc
@@ -370,6 +372,55 @@ def edit_policy():
     result["new_version"] = created["PolicyVersion"]["VersionId"]
     result["previous_version"] = live_default  # kept for rollback
     audit("edit_managed_policy", request_number=req, account=account, policy=arn, previous=live_default, new=result["new_version"])
+    return jsonify(result)
+
+
+PATH_RE = re.compile(r"^/([\w+=,.@-]+/)*$")
+
+
+@app.route("/api/policy/create", methods=["POST"])
+def create_policy():
+    """Create a new customer-managed policy in a child account (not attached to anything)."""
+    body = request.get_json(silent=True) or {}
+    account = _need_account(body.get("account_id"))
+    dry_run = body.get("dry_run", True) is not False
+    req = _request_number(body, required=not dry_run)
+    name = (body.get("name") or "").strip()
+    path = (body.get("path") or "/").strip() or "/"
+    desc = (body.get("description") or "").strip()[:1000]
+    if not NAME_RE.match(name):
+        raise ApiError("Policy name: 1-128 chars of letters, digits and + = , . @ _ -")
+    if name in PROTECTED_POLICY_NAMES:
+        raise ApiError("That policy name is reserved.", 403)
+    if not path.startswith("/"):
+        path = "/" + path
+    if not path.endswith("/"):
+        path += "/"
+    if len(path) > 512 or not PATH_RE.match(path):
+        raise ApiError("Path must look like / or /app/ (letters, digits and + = , . @ _ -).")
+    doc = validate_policy(body.get("document"), 6144)
+    arn = f"arn:aws:iam::{account}:policy{path}{name}"
+
+    # Early duplicate check from Config (may lag; IAM is the final check below).
+    expr = ("SELECT resourceName WHERE resourceType = 'AWS::IAM::Policy' "
+            f"AND accountId = '{account}' AND resourceName = '{name}'")
+    if config_select(expr, limit=1):
+        raise ApiError(f"A policy named '{name}' already exists in {account}.", 409)
+
+    result = {"policy_arn": arn, "document": doc, "dry_run": dry_run, "request_number": req}
+    if dry_run:
+        return jsonify(result)
+    iam = child_iam(account, req)
+    try:
+        created = iam.create_policy(PolicyName=name, Path=path, PolicyDocument=json.dumps(doc),
+                                    Description=desc or f"Created via iam-sso ({req})",
+                                    Tags=[{"Key": "csaa:request-number", "Value": req}])
+    except ClientError as e:
+        if e.response["Error"]["Code"] == "EntityAlreadyExists":
+            raise ApiError(f"A policy named '{name}' already exists in {account}.", 409)
+        raise
+    result["policy_arn"] = created["Policy"]["Arn"]
+    audit("create_managed_policy", request_number=req, account=account, policy=result["policy_arn"])
     return jsonify(result)
 
 

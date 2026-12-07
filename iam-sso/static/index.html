@@ -42,6 +42,7 @@ the AWS Config aggregator. Every change is previewed first; nothing is written u
   <button id="t1" class="on" onclick="tab(1)">Create permission set</button>
   <button id="t2" onclick="tab(2)">Edit managed policy</button>
   <button id="t3" onclick="tab(3)">Edit role inline policy</button>
+  <button id="t4" onclick="tab(4)">Create new IAM policy</button>
 </div>
 
 <div id="p1" class="panel on">
@@ -88,6 +89,30 @@ the AWS Config aggregator. Every change is previewed first; nothing is written u
   <button class="act apply" onclick="rpSave(false)">Apply</button>
 </div>
 
+<div id="p4" class="panel">
+  <h2>Create New IAM Policy</h2>
+  <p class="muted">Creates a customer-managed policy in the child account. It is not attached to anything.</p>
+  <div class="row">
+    <div><label>Account ID</label><input id="np_acct" placeholder="123456789012"/></div>
+    <div><label>Path <span class="hint">(optional, e.g. /app/)</span></label><input id="np_path" placeholder="/"/></div>
+  </div>
+  <label>Policy name <span class="hint">(max 128 chars: letters, digits and + = , . @ _ -)</span></label><input id="np_name" maxlength="128"/>
+  <label>Description <span class="hint">(optional)</span></label><input id="np_desc" maxlength="900"/>
+  <label>Policy document</label>
+  <textarea id="np_doc">{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": [],
+      "Resource": "*"
+    }
+  ]
+}</textarea>
+  <button class="act" onclick="npCreate(true)">Preview</button>
+  <button class="act apply" onclick="npCreate(false)">Create</button>
+</div>
+
 <div id="out" style="max-width:860px;margin-top:1.2rem"></div>
 
 <script>
@@ -105,7 +130,7 @@ const reqNo = () => $('req_no').value.trim().toUpperCase();
 const REQ_RE = /^REQ\d{7}$/;
 const post = (p, b) => api(p, {method:'POST', headers:{'Content-Type':'application/json'},
   body: JSON.stringify({...b, request_number: reqNo() || null})});
-function tab(n){ [1,2,3].forEach(i => { $('t'+i).classList.toggle('on', i==n); $('p'+i).classList.toggle('on', i==n); }); $('out').innerHTML=''; }
+function tab(n){ [1,2,3,4].forEach(i => { $('t'+i).classList.toggle('on', i==n); $('p'+i).classList.toggle('on', i==n); }); $('out').innerHTML=''; }
 function fail(e){ $('out').innerHTML = '<p class="err">' + esc(e.message) + '</p>'; }
 function diffHtml(d){ return '<pre>' + d.split('\n').map(l => l[0]=='+'&&l[1]!='+' ? '<span class="add">'+esc(l)+'</span>' : l[0]=='-'&&l[1]!='-' ? '<span class="del">'+esc(l)+'</span>' : esc(l)).join('\n') + '</pre>'; }
 function opts(sel, items){ sel.innerHTML = items.map(([v,t]) => `<option value="${esc(v)}">${esc(t)}</option>`).join(''); }
@@ -183,6 +208,18 @@ async function rpSave(dry) {
     const r = await post('api/role-policy/edit', {dry_run: dry, account_id: $('rp_acct').value.trim(),
       role_name: $('rp_role').value, policy_name: $('rp_pol').value, document: $('rp_doc').value});
     $('out').innerHTML = `<p class="ok">${dry ? 'Preview only.' : 'Applied.'}</p>` + diffHtml(r.diff);
+  } catch (e) { fail(e); }
+}
+
+async function npCreate(dry) {
+  if (!dry && !confirmApply('Create policy ' + $('np_name').value.trim() + ' in account ' + $('np_acct').value.trim() + '?')) return;
+  try {
+    const r = await post('api/policy/create', {dry_run: dry, account_id: $('np_acct').value.trim(),
+      name: $('np_name').value.trim(), path: $('np_path').value.trim(), description: $('np_desc').value.trim(),
+      document: $('np_doc').value});
+    $('out').innerHTML = dry
+      ? `<p class="ok">Valid. Nothing created (preview).</p><pre>${esc(JSON.stringify(r.document, null, 2))}</pre>`
+      : `<p class="ok">Created ${esc(r.policy_arn)}.</p>`;
   } catch (e) { fail(e); }
 }
 </script>
