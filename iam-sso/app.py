@@ -42,6 +42,9 @@ PROTECTED_ROLE_PREFIXES = ("AWSReservedSSO_", "AWSServiceRole", "CloudInfraEc2Ro
                            "CsaaRoute53ZoneSharingRole", "CsaaInfraResolverReadRole")
 PROTECTED_POLICY_NAMES = ("CsaaIdentityCenterPolicyEditPolicy",)
 
+# Max rows returned to the pick lists (largest account has ~1,000 policies).
+LIST_LIMIT = 2000
+
 ACCOUNT_RE = re.compile(r"^\d{12}$")
 NAME_RE = re.compile(r"^[\w+=,.@-]{1,128}$")
 PS_NAME_RE = re.compile(r"^[\w+=,.@-]{1,32}$")
@@ -203,7 +206,7 @@ def list_policies():
     if q:
         expr += f" AND resourceName LIKE '%{q}%'"
     # Only customer-managed policies live in the account; AWS-managed ones are not editable.
-    return jsonify({"policies": config_select(expr)})
+    return jsonify({"policies": config_select(expr, limit=LIST_LIMIT)})
 
 
 @app.route("/api/roles")
@@ -214,7 +217,7 @@ def list_roles():
             f"AND accountId = '{account}'")
     if q:
         expr += f" AND resourceName LIKE '%{q}%'"
-    roles = [r for r in config_select(expr) if not _protected_role(r.get("resourceName", ""))]
+    roles = [r for r in config_select(expr, limit=LIST_LIMIT) if not _protected_role(r.get("resourceName", ""))]
     return jsonify({"roles": roles})
 
 

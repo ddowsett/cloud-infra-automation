@@ -58,7 +58,7 @@ the AWS Config aggregator. Every change is previewed first; nothing is written u
     <div><label>Name filter</label><input id="mp_q"/></div>
   </div>
   <button class="act" onclick="mpSearch()">Search</button>
-  <label>Policy</label><select id="mp_sel" onchange="mpLoad()"></select>
+  <label>Policy <span class="hint" id="mp_count"></span></label><select id="mp_sel" size="10" onchange="mpLoad()"></select>
   <input type="hidden" id="mp_ver"/>
   <label>Policy document</label><textarea id="mp_doc"></textarea>
   <button class="act" onclick="mpSave(true)">Preview diff</button>
@@ -73,7 +73,7 @@ the AWS Config aggregator. Every change is previewed first; nothing is written u
   </div>
   <button class="act" onclick="rpSearch()">Search</button>
   <div class="row">
-    <div><label>Role</label><select id="rp_role" onchange="rpLoad()"></select></div>
+    <div><label>Role <span class="hint" id="rp_count"></span></label><select id="rp_role" size="10" onchange="rpLoad()"></select></div>
     <div><label>Inline policy</label><select id="rp_pol" onchange="rpShow()"></select></div>
   </div>
   <label>Policy document</label><textarea id="rp_doc"></textarea>
@@ -119,9 +119,10 @@ async function psCreate(dry) {
 async function mpSearch() {
   try {
     const r = await api(`api/policies?account_id=${encodeURIComponent($('mp_acct').value.trim())}&q=${encodeURIComponent($('mp_q').value.trim())}`);
-    opts($('mp_sel'), r.policies.map(p => [p.configuration.arn, p.resourceName]));
-    $('out').innerHTML = `<p class="muted">${r.policies.length} policies from AWS Config.</p>`;
-    if (r.policies.length) mpLoad();
+    const pol = r.policies.sort((a, b) => a.resourceName.localeCompare(b.resourceName));
+    opts($('mp_sel'), pol.map(p => [p.configuration.arn, p.resourceName]));
+    $('mp_count').textContent = `(${pol.length} found in AWS Config)`; $('out').innerHTML = '';
+    if (pol.length) { $('mp_sel').selectedIndex = 0; mpLoad(); }
   } catch (e) { fail(e); }
 }
 async function mpLoad() {
@@ -143,9 +144,10 @@ let rpData = {};
 async function rpSearch() {
   try {
     const r = await api(`api/roles?account_id=${encodeURIComponent($('rp_acct').value.trim())}&q=${encodeURIComponent($('rp_q').value.trim())}`);
-    opts($('rp_role'), r.roles.map(x => [x.resourceName, x.resourceName]));
-    $('out').innerHTML = `<p class="muted">${r.roles.length} roles from AWS Config.</p>`;
-    if (r.roles.length) rpLoad();
+    const roles = r.roles.sort((a, b) => a.resourceName.localeCompare(b.resourceName));
+    opts($('rp_role'), roles.map(x => [x.resourceName, x.resourceName]));
+    $('rp_count').textContent = `(${roles.length} found in AWS Config)`; $('out').innerHTML = '';
+    if (roles.length) { $('rp_role').selectedIndex = 0; rpLoad(); }
   } catch (e) { fail(e); }
 }
 async function rpLoad() {
