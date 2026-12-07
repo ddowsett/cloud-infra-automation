@@ -45,6 +45,9 @@ PROTECTED_POLICY_NAMES = ("CsaaIdentityCenterPolicyEditPolicy",)
 # Max rows returned to the pick lists (largest account has ~1,000 policies).
 LIST_LIMIT = 2000
 
+# ServiceNow ticket that authorizes a change (REQ, RITM, SCTASK or CHG + digits).
+REQUEST_RE = re.compile(r"^(REQ|RITM|SCTASK|CHG)\d{7,15}$")
+
 ACCOUNT_RE = re.compile(r"^\d{12}$")
 NAME_RE = re.compile(r"^[\w+=,.@-]{1,128}$")
 PS_NAME_RE = re.compile(r"^[\w+=,.@-]{1,32}$")
@@ -88,6 +91,24 @@ def _user():
     return request.headers.get("X-Auth-User") or request.headers.get("X-Forwarded-User") or "unknown"
 
 
+def _request_number(body, required):
+    """ServiceNow request number. Required for writes, optional for previews."""
+    value = (body.get("request_number") or "").strip().upper()
+    if not value:
+        if required:
+            raise ApiError("A ServiceNow request number (e.g. REQ00111222333) is required to apply changes.")
+        return None
+    if not REQUEST_RE.match(value):
+        raise ApiError("Request number must look like REQ00111222333 (REQ, RITM, SCTASK or CHG followed by digits).")
+    return value
+
+
+def _session_name(req):
+    """STS session name, so CloudTrail shows the ticket and user for every write."""
+    who = re.sub(r"[^\w+=,.@-]", "_", _user())
+    return f"iam-sso-{req or 'preview'}-{who}"
+
+
 def audit(action, **fields):
     logger.info(json.dumps({"event": "audit", "action": action, "user": _user(), **fields}, default=str))
 
@@ -101,16 +122,15 @@ def _creds_session(role_arn, region, session_name):
                          aws_session_token=creds["SessionToken"], region_name=region)
 
 
-def child_iam(account_id):
+def child_iam(account_id, req):
     """IAM client in a child account via the purpose-scoped edit role."""
-    who = re.sub(r"[^\w+=,.@-]", "_", _user())
-    sess = _creds_session(f"arn:aws:iam::{account_id}:role/{SPOKE_ROLE}", "us-east-1", f"iam-sso-{who}")
+    sess = _creds_session(f"arn:aws:iam::{account_id}:role/{SPOKE_ROLE}", "us-east-1", _session_name(req))
     return sess.client("iam")
 
 
-def sso_session():
+def sso_session(req):
     if SSO_ADMIN_ROLE_ARN:
-        return _creds_session(SSO_ADMIN_ROLE_ARN, SSO_REGION, "iam-sso")
+        return _creds_session(SSO_ADMIN_ROLE_ARN, SSO_REGION, _session_name(req))
     return boto3.Session(region_name=SSO_REGION)
 
 
@@ -269,6 +289,7 @@ def edit_policy():
     account = _need_account(body.get("account_id"))
     arn = body.get("arn", "")
     dry_run = body.get("dry_run", True) is not False
+    req = _request_number(body, required=not dry_run)
     name, config_version, current = _config_policy(account, arn)
     if name in PROTECTED_POLICY_NAMES:
         raise ApiError("This policy is protected and cannot be edited here.", 403)
@@ -276,11 +297,11 @@ def edit_policy():
     diff = make_diff(current, new_doc)
     if not diff:
         raise ApiError("Proposed policy is identical to the current one.")
-    result = {"policy": arn, "diff": diff, "dry_run": dry_run}
+    result = {"policy": arn, "diff": diff, "dry_run": dry_run, "request_number": req}
     if dry_run:
         return jsonify(result)
 
-    iam = child_iam(account)
+    iam = child_iam(account, req)
     # Config can lag; refuse to overwrite a change made after the version the user edited.
     live_default = iam.get_policy(PolicyArn=arn)["Policy"]["DefaultVersionId"]
     if live_default != body.get("base_version_id", config_version):
@@ -293,7 +314,7 @@ def edit_policy():
     created = iam.create_policy_version(PolicyArn=arn, PolicyDocument=json.dumps(new_doc), SetAsDefault=True)
     result["new_version"] = created["PolicyVersion"]["VersionId"]
     result["previous_version"] = live_default  # kept for rollback
-    audit("edit_managed_policy", account=account, policy=arn, previous=live_default, new=result["new_version"])
+    audit("edit_managed_policy", request_number=req, account=account, policy=arn, previous=live_default, new=result["new_version"])
     return jsonify(result)
 
 
@@ -303,6 +324,7 @@ def edit_role_policy():
     account = _need_account(body.get("account_id"))
     role, pname = body.get("role_name", ""), body.get("policy_name", "")
     dry_run = body.get("dry_run", True) is not False
+    req = _request_number(body, required=not dry_run)
     if not NAME_RE.match(role) or not NAME_RE.match(pname) or _protected_role(role):
         raise ApiError("Invalid or protected role / policy name.")
     new_doc = validate_policy(body.get("document"), 10240)
@@ -318,15 +340,15 @@ def edit_role_policy():
     diff = make_diff(existing[pname], new_doc)
     if not diff:
         raise ApiError("Proposed policy is identical to the current one.")
-    result = {"role": role, "policy_name": pname, "diff": diff, "dry_run": dry_run}
+    result = {"role": role, "policy_name": pname, "diff": diff, "dry_run": dry_run, "request_number": req}
     if dry_run:
         return jsonify(result)
-    iam = child_iam(account)
+    iam = child_iam(account, req)
     live = iam.get_role_policy(RoleName=role, PolicyName=pname)["PolicyDocument"]  # already decoded
     if live != existing[pname]:
         raise ApiError("Inline policy changed since AWS Config last recorded it. Reload and retry.", 409)
     iam.put_role_policy(RoleName=role, PolicyName=pname, PolicyDocument=json.dumps(new_doc))
-    audit("edit_inline_role_policy", account=account, role=role, policy=pname)
+    audit("edit_inline_role_policy", request_number=req, account=account, role=role, policy=pname)
     result["previous_document"] = live  # for rollback
     return jsonify(result)
 
@@ -336,8 +358,11 @@ def edit_role_policy():
 def create_permission_set():
     body = request.get_json(silent=True) or {}
     dry_run = body.get("dry_run", True) is not False
+    req = _request_number(body, required=not dry_run)
     name = body.get("name", "")
-    desc = (body.get("description") or name)[:700]
+    # Request number goes on the end of the description so it shows in the Identity Center console.
+    suffix = f" ({req})" if req else ""
+    desc = (body.get("description") or name)[:700 - len(suffix)] + suffix
     managed = body.get("managed_policies") or []
     inline = body.get("inline_policy")
     assign = body.get("assignment") or {}
@@ -362,8 +387,8 @@ def create_permission_set():
 
     plan = {"name": name, "description": desc, "managed_policies": managed,
             "inline_policy": inline_doc, "assignment": {"group_name": group_name, "account_ids": accounts},
-            "dry_run": dry_run}
-    sess = sso_session()
+            "dry_run": dry_run, "request_number": req}
+    sess = sso_session(req)
     sso = sess.client("sso-admin")
     instance = sso.list_instances()["Instances"][0]
     arn_instance, store_id = instance["InstanceArn"], instance["IdentityStoreId"]
@@ -410,7 +435,7 @@ def create_permission_set():
         r = sso.create_account_assignment(InstanceArn=arn_instance, TargetId=a, TargetType="AWS_ACCOUNT",
                                           PermissionSetArn=ps_arn, PrincipalType="GROUP", PrincipalId=group_id)
         requests_.append({"account_id": a, "request_id": r["AccountAssignmentCreationStatus"]["RequestId"]})
-    audit("create_permission_set", name=name, arn=ps_arn, managed=managed, has_inline=bool(inline_doc),
+    audit("create_permission_set", request_number=req, name=name, arn=ps_arn, managed=managed, has_inline=bool(inline_doc),
           group=group_name, accounts=accounts)
     plan.update({"permission_set_arn": ps_arn, "assignment_requests": requests_})
     return jsonify(plan)
