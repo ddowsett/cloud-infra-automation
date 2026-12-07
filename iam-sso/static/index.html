@@ -31,8 +31,8 @@ the AWS Config aggregator. Every change is previewed first; nothing is written u
 <span id="who"></span></p>
 
 <div style="max-width:420px;margin-bottom:1rem">
-  <label>ServiceNow request number <span class="hint">(required to apply or create; e.g. REQ00111222333)</span></label>
-  <input id="req_no" maxlength="21" placeholder="REQ00111222333" style="text-transform:uppercase"/>
+  <label>ServiceNow request number <span class="hint">(REQ + 7 digits; required to apply or create)</span></label>
+  <input id="req_no" maxlength="10" placeholder="REQ0011122" style="text-transform:uppercase"/>
 </div>
 
 <div class="tabs">
@@ -99,7 +99,7 @@ async function api(path, opts) {
 }
 // Every write carries the ServiceNow request number; the server requires it when dry_run is false.
 const reqNo = () => $('req_no').value.trim().toUpperCase();
-const REQ_RE = /^(REQ|RITM|SCTASK|CHG)\d{7,15}$/;
+const REQ_RE = /^REQ\d{7}$/;
 const post = (p, b) => api(p, {method:'POST', headers:{'Content-Type':'application/json'},
   body: JSON.stringify({...b, request_number: reqNo() || null})});
 function tab(n){ [1,2,3].forEach(i => { $('t'+i).classList.toggle('on', i==n); $('p'+i).classList.toggle('on', i==n); }); $('out').innerHTML=''; }
@@ -108,12 +108,12 @@ function diffHtml(d){ return '<pre>' + d.split('\n').map(l => l[0]=='+'&&l[1]!='
 function opts(sel, items){ sel.innerHTML = items.map(([v,t]) => `<option value="${esc(v)}">${esc(t)}</option>`).join(''); }
 function confirmApply(msg){
   if (!REQ_RE.test(reqNo())) {
-    $('out').innerHTML = '<p class="err">Enter a ServiceNow request number (e.g. REQ00111222333) before applying.</p>';
+    $('out').innerHTML = '<p class="err">Enter a ServiceNow request number (REQ + 7 digits, e.g. REQ0011122) before applying.</p>';
     $('req_no').focus(); return false;
   }
   return confirm(msg + '\n\nRequest: ' + reqNo() + '\nThis writes to AWS. Continue?');
 }
-// Allow ServiceNow to link straight in with the number filled: /iam-sso/?req=REQ00111222333
+// Allow ServiceNow to link straight in with the number filled: /iam-sso/?req=REQ0011122
 { const q = new URLSearchParams(location.search).get('req'); if (q) $('req_no').value = q.toUpperCase(); }
 
 api('api/whoami').then(w => $('who').textContent = 'Signed in as ' + w.user + '.').catch(()=>{});

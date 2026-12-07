@@ -45,8 +45,8 @@ PROTECTED_POLICY_NAMES = ("CsaaIdentityCenterPolicyEditPolicy",)
 # Max rows returned to the pick lists (largest account has ~1,000 policies).
 LIST_LIMIT = 2000
 
-# ServiceNow ticket that authorizes a change (REQ, RITM, SCTASK or CHG + digits).
-REQUEST_RE = re.compile(r"^(REQ|RITM|SCTASK|CHG)\d{7,15}$")
+# ServiceNow request that authorizes a change: REQ followed by exactly 7 digits.
+REQUEST_RE = re.compile(r"^REQ\d{7}$")
 
 ACCOUNT_RE = re.compile(r"^\d{12}$")
 NAME_RE = re.compile(r"^[\w+=,.@-]{1,128}$")
@@ -96,10 +96,10 @@ def _request_number(body, required):
     value = (body.get("request_number") or "").strip().upper()
     if not value:
         if required:
-            raise ApiError("A ServiceNow request number (e.g. REQ00111222333) is required to apply changes.")
+            raise ApiError("A ServiceNow request number (e.g. REQ0011122) is required to apply changes.")
         return None
     if not REQUEST_RE.match(value):
-        raise ApiError("Request number must look like REQ00111222333 (REQ, RITM, SCTASK or CHG followed by digits).")
+        raise ApiError("Request number must be REQ followed by 7 digits (e.g. REQ0011122).")
     return value
 
 
