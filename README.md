@@ -65,8 +65,8 @@ sudo nginx -t && sudo systemctl enable --now nginx && sudo systemctl reload ngin
 
 ## IAM Identity Center tool (iam-sso)
 Deploy order:
-1. StackSet `iam/CsaaIamPolicyEditRole-stackset.yaml` to child accounts (write role, edits existing policies only).
-2. `iam/CsaaSsoPermissionSetRole.yaml` once, in the Identity Center admin account.
+1. StackSet `iam/CsaaIdentityCenterPolicyEditRole-stackset.yaml` to child accounts (write role, edits existing policies only).
+2. `iam/CsaaIdentityCenterPermissionSetRole.yaml` once, in the Identity Center admin account.
 3. Update the `CloudInfraEc2Role` stack (adds `sts:AssumeRole` on both roles).
 4. On the instance: `cd iam-sso && sudo bash deploy/install.sh`, then set `SSO_ADMIN_ROLE_ARN` in `/etc/systemd/system/iam-sso.service` and restart (aggregator defaults to `us-regions`).
 5. Until SSO is live, dev uses `nginx/cloud-infra-interim.conf` (no login): `sudo cp nginx/cloud-infra-interim.conf /etc/nginx/conf.d/cloud-infra.conf`, then `nginx -t` and reload. Once SSO is live, `nginx/cloud-infra.conf` allows any signed-in user on `/iam-sso/`; restrict later by pointing its `auth_request` at `/oauth2/auth/<GROUP_OBJECT_ID>`.

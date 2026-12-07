@@ -24,11 +24,11 @@ Parameters:
     Description: Name of the read-only resolver role deployed to every spoke account.
   IamPolicyEditSpokeRoleName:
     Type: String
-    Default: 'CsaaIamPolicyEditRole'
+    Default: 'CsaaIdentityCenterPolicyEditRole'
     Description: Name of the IAM policy edit role deployed to child accounts (iam-sso app).
   SsoPermissionSetRoleName:
     Type: String
-    Default: 'CsaaSsoPermissionSetRole'
+    Default: 'CsaaIdentityCenterPermissionSetRole'
     Description: Name of the permission-set role in the Identity Center admin account (iam-sso app).
   InstanceRoleName:
     Type: String

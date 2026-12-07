@@ -27,7 +27,7 @@ STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
 # --- configuration (env, set in deploy/iam-sso.service) ---------------------
 AGGREGATOR = os.environ.get("CONFIG_AGGREGATOR_NAME", "")
 CONFIG_REGION = os.environ.get("CONFIG_REGION", "us-west-2")
-SPOKE_ROLE = os.environ.get("IAM_EDIT_ROLE_NAME", "CsaaIamPolicyEditRole")
+SPOKE_ROLE = os.environ.get("IAM_EDIT_ROLE_NAME", "CsaaIdentityCenterPolicyEditRole")
 # Role in the Identity Center admin account (management or delegated admin).
 # Empty = use the instance credentials directly.
 SSO_ADMIN_ROLE_ARN = os.environ.get("SSO_ADMIN_ROLE_ARN", "")
@@ -38,9 +38,9 @@ ALLOWED_USERS = {u.strip().lower() for u in os.environ.get("ALLOWED_USERS", "").
 
 # Never edit these: Identity Center managed roles, service-linked roles, and the
 # roles this tooling itself relies on.
-PROTECTED_ROLE_PREFIXES = ("AWSReservedSSO_", "AWSServiceRole", "CloudInfraEc2Role", "CsaaIamPolicyEditRole",
+PROTECTED_ROLE_PREFIXES = ("AWSReservedSSO_", "AWSServiceRole", "CloudInfraEc2Role", "CsaaIdentityCenterPolicyEditRole",
                            "CsaaRoute53ZoneSharingRole", "CsaaInfraResolverReadRole")
-PROTECTED_POLICY_NAMES = ("CsaaIamPolicyEditPolicy",)
+PROTECTED_POLICY_NAMES = ("CsaaIdentityCenterPolicyEditPolicy",)
 
 ACCOUNT_RE = re.compile(r"^\d{12}$")
 NAME_RE = re.compile(r"^[\w+=,.@-]{1,128}$")

@@ -8,13 +8,13 @@ Type=simple
 User=iamsso
 Group=iamsso
 WorkingDirectory=/opt/cloud-infra-automation/iam-sso
-# Config aggregator lives in the tooling account (344327960130). Set SSO_ADMIN_ROLE_ARN
-# if Identity Center lives in another account.
+# Config aggregator lives in the tooling account (344327960130).
+# Identity Center lives in 573558683154 (us-west-2); the app assumes this role there.
 Environment=CONFIG_AGGREGATOR_NAME=us-regions
 Environment=CONFIG_REGION=us-west-2
 Environment=SSO_REGION=us-west-2
-Environment=SSO_ADMIN_ROLE_ARN=
-Environment=IAM_EDIT_ROLE_NAME=CsaaIamPolicyEditRole
+Environment=SSO_ADMIN_ROLE_ARN=arn:aws:iam::573558683154:role/CsaaIdentityCenterPermissionSetRole
+Environment=IAM_EDIT_ROLE_NAME=CsaaIdentityCenterPolicyEditRole
 # Optional comma-separated email allow-list on top of the nginx AD group check.
 Environment=ALLOWED_USERS=
 # Bind to loopback only -- nginx fronts it at /iam-sso/.
