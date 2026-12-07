@@ -72,10 +72,9 @@ the AWS Config aggregator. Every change is previewed first; nothing is written u
     <div><label>Role name filter</label><input id="rp_q"/></div>
   </div>
   <button class="act" onclick="rpSearch()">Search</button>
-  <div class="row">
-    <div><label>Role <span class="hint" id="rp_count"></span></label><select id="rp_role" size="10" onchange="rpLoad()"></select></div>
-    <div><label>Inline policy</label><select id="rp_pol" onchange="rpShow()"></select></div>
-  </div>
+  <!-- Full width, stacked: role names can be up to 64 characters. -->
+  <label>Role <span class="hint" id="rp_count"></span></label><select id="rp_role" size="10" onchange="rpLoad()"></select>
+  <label>Inline policy</label><select id="rp_pol" onchange="rpShow()"></select>
   <label>Policy document</label><textarea id="rp_doc"></textarea>
   <button class="act" onclick="rpSave(true)">Preview diff</button>
   <button class="act apply" onclick="rpSave(false)">Apply</button>
