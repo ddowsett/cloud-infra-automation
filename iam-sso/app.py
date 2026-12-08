@@ -16,6 +16,7 @@ import json
 import logging
 import os
 import re
+import time
 import urllib.parse
 from datetime import datetime, timezone
 
@@ -376,6 +377,65 @@ def edit_policy():
 
 
 PATH_RE = re.compile(r"^/([\w+=,.@-]+/)*$")
+
+
+# --- account picker (Organizations, via the Identity Center / management account role) ---
+_accounts_cache = {"at": 0.0, "accounts": []}
+ACCOUNTS_TTL = 3600  # seconds
+
+
+@app.route("/api/accounts")
+def list_accounts():
+    if time.time() - _accounts_cache["at"] > ACCOUNTS_TTL or not _accounts_cache["accounts"]:
+        org = sso_session(None).client("organizations")
+        accounts = []
+        for page in org.get_paginator("list_accounts").paginate():
+            accounts += [{"id": a["Id"], "name": a["Name"]} for a in page["Accounts"] if a.get("Status") == "ACTIVE"]
+        _accounts_cache.update(at=time.time(), accounts=sorted(accounts, key=lambda a: a["name"].lower()))
+    return jsonify({"accounts": _accounts_cache["accounts"]})
+
+
+# --- request history (DynamoDB requests table) ------------------------------
+DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+HISTORY_LIMIT = 500
+
+
+@app.route("/api/requests")
+def request_history():
+    from boto3.dynamodb.conditions import Key
+    by, value = request.args.get("by", "date"), (request.args.get("value") or "").strip()
+    if by == "req":
+        value = value.upper()
+        if not REQUEST_RE.match(value):
+            raise ApiError("Request number must be REQ followed by 7 digits.")
+        kwargs = {"KeyConditionExpression": Key("request_number").eq(value)}
+    elif by == "date":
+        value = value or datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        if not DATE_RE.match(value):
+            raise ApiError("Date must be YYYY-MM-DD.")
+        kwargs = {"IndexName": "date-timestamp-index", "KeyConditionExpression": Key("date").eq(value)}
+    elif by == "account":
+        _need_account(value)
+        kwargs = {"IndexName": "account_id-timestamp-index", "KeyConditionExpression": Key("account_id").eq(value)}
+    else:
+        raise ApiError("by must be req, date or account.")
+    if not REQUESTS_TABLE:
+        raise ApiError("Request tracking table is not configured.", 500)
+    table = boto3.resource("dynamodb", region_name=REQUESTS_REGION).Table(REQUESTS_TABLE)
+    items, start = [], None
+    while len(items) < HISTORY_LIMIT:
+        page = table.query(ScanIndexForward=False, Limit=HISTORY_LIMIT, **kwargs,
+                           **({"ExclusiveStartKey": start} if start else {}))
+        items += page.get("Items", [])
+        start = page.get("LastEvaluatedKey")
+        if not start:
+            break
+    for it in items:
+        try:
+            it["details"] = json.loads(it.get("details") or "{}")
+        except ValueError:
+            pass
+    return jsonify({"by": by, "value": value, "requests": items[:HISTORY_LIMIT]})
 
 
 @app.route("/api/policy/create", methods=["POST"])

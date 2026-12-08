@@ -131,6 +131,14 @@ Resources:
                   - 'dynamodb:PutItem'
                 Resource:
                   - !Sub 'arn:${AWS::Partition}:dynamodb:*:${AWS::AccountId}:table/csaa-identity-center-requests'
+              # iam-sso "Request history" tab: read by REQ, date or account (indexes).
+              - Sid: 'IdentityCenterRequestsQuery'
+                Effect: Allow
+                Action:
+                  - 'dynamodb:Query'
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:dynamodb:*:${AWS::AccountId}:table/csaa-identity-center-requests'
+                  - !Sub 'arn:${AWS::Partition}:dynamodb:*:${AWS::AccountId}:table/csaa-identity-center-requests/index/*'
         - PolicyName: 'Oauth2SsmRead'
           PolicyDocument:
             Version: '2012-10-17'
