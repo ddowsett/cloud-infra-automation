@@ -49,7 +49,7 @@ the AWS Config aggregator. Every change is previewed first; nothing is written u
   <h2>New Permission Set</h2>
   <label>Name <span class="hint">(prefix the name with <b>PS</b>, e.g. PSAppReadOnly; max 32 chars)</span></label><input id="ps_name" maxlength="32" placeholder="PS"/>
   <label>Description</label><input id="ps_desc"/>
-  <label>Managed policy ARNs <span class="hint">(one per line, max 10)</span></label>
+  <label>Managed policy ARNs <span class="hint">(one per line, max 10; Admin and IAMFullAccess policies are not allowed)</span></label>
   <textarea id="ps_managed" style="min-height:5rem" placeholder="arn:aws:iam::aws:policy/ReadOnlyAccess"></textarea>
   <label>Inline policy JSON <span class="hint">(optional)</span></label><textarea id="ps_inline"></textarea>
   <div class="row">

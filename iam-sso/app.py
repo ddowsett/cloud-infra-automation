@@ -460,6 +460,36 @@ def edit_role_policy():
 
 
 # --- function 1: create a permission set ------------------------------------
+# Permission sets created here may not carry admin-level access.
+# Any managed policy (AWS or customer) whose name contains "admin" (any case) is blocked,
+# e.g. AdministratorAccess, plus these exact names.
+BLOCKED_PS_POLICY_NAMES = {"iamfullaccess"}
+
+
+def _check_ps_policy_allowed(arn):
+    name = arn.rsplit("/", 1)[-1]
+    if "admin" in name.lower() or name.lower() in BLOCKED_PS_POLICY_NAMES:
+        raise ApiError(f"'{name}' is not allowed in permission sets created by this tool "
+                       "(Admin and IAMFullAccess policies are blocked).", 403)
+
+
+def _check_ps_inline_allowed(doc):
+    """Block the inline equivalents of AdministratorAccess / IAMFullAccess: Allow '*' or 'iam:*'."""
+    stmts = doc["Statement"] if isinstance(doc["Statement"], list) else [doc["Statement"]]
+    for i, s in enumerate(stmts):
+        if s.get("Effect") != "Allow":
+            continue
+        if "NotAction" in s:
+            raise ApiError(f"Inline policy statement {i + 1}: Allow with NotAction is not allowed "
+                           "in permission sets created by this tool.", 403)
+        actions = s.get("Action")
+        actions = [actions] if isinstance(actions, str) else actions
+        for a in actions:
+            if a.strip().lower() in ("*", "iam:*"):
+                raise ApiError(f"Inline policy statement {i + 1}: '{a}' grants admin / full IAM access, "
+                               "which is not allowed in permission sets created by this tool.", 403)
+
+
 @app.route("/api/permission-set/create", methods=["POST"])
 def create_permission_set():
     body = request.get_json(silent=True) or {}
@@ -480,7 +510,11 @@ def create_permission_set():
             raise ApiError(f"Not a valid managed policy ARN: {arn}")
     if len(managed) > 10:
         raise ApiError("A permission set can have at most 10 managed policies.")
+    for arn in managed:
+        _check_ps_policy_allowed(arn)
     inline_doc = validate_policy(inline, 32768) if inline else None
+    if inline_doc:
+        _check_ps_inline_allowed(inline_doc)
     if not managed and not inline_doc:
         raise ApiError("Provide at least one managed policy or an inline policy.")
 
