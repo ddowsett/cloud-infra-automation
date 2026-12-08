@@ -96,10 +96,7 @@ the AWS Config aggregator. Every change is previewed first; nothing is written u
 <div id="p4" class="panel">
   <h2>Create New IAM Policy</h2>
   <p class="muted">Creates a customer-managed policy in the child account. It is not attached to anything.</p>
-  <div class="row">
-    <div><label>Account</label><input id="np_acct" class="acct" list="acct_list" placeholder="Type an account name or ID"/></div>
-    <div><label>Path <span class="hint">(optional, e.g. /app/)</span></label><input id="np_path" placeholder="/"/></div>
-  </div>
+  <label>Account</label><input id="np_acct" class="acct" list="acct_list" placeholder="Type an account name or ID" style="max-width:420px"/>
   <label>Policy name <span class="hint">(max 128 chars: letters, digits and + = , . @ _ -)</span></label><input id="np_name" maxlength="128"/>
   <label>Description <span class="hint">(optional)</span></label><input id="np_desc" maxlength="900"/>
   <label>Policy document</label>
@@ -279,7 +276,7 @@ async function npCreate(dry) {
   if (!dry && !confirmApply('Create policy ' + $('np_name').value.trim() + ' in account ' + acctId('np_acct') + '?')) return;
   try {
     const r = await post('api/policy/create', {dry_run: dry, account_id: acctId('np_acct'),
-      name: $('np_name').value.trim(), path: $('np_path').value.trim(), description: $('np_desc').value.trim(),
+      name: $('np_name').value.trim(), description: $('np_desc').value.trim(),
       document: $('np_doc').value});
     $('out').innerHTML = dry
       ? `<p class="ok">Valid. Nothing created (preview).</p><pre>${esc(JSON.stringify(r.document, null, 2))}</pre>`
